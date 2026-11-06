@@ -9,13 +9,16 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { checkFilePanel, filePanelFixture } from "./file-panel.mjs";
+import { checkFilePanel, checkLargeHtmlStorage, filePanelFixture, largeStorageFixture } from "./file-panel.mjs";
 import { checkExtensionDialogSizing, checkExtensionDialogs, extensionSource } from "./extension-dialog.mjs";
 import { checkChatAppearance } from "./chat-appearance.mjs";
 import { checkImageAttachments, imageExtensionSource } from "./image-attachments.mjs";
+import { checkFileAttachments, fileExtensionSource } from "./file-attachments.mjs";
 import { checkSidebarShortcut } from "./sidebar-shortcut.mjs";
 import { checkCodeBackground } from "./code-background.mjs";
+import { checkStreamingMetrics } from "./streaming-metrics.mjs";
 import { checkModelDiscovery } from "./model-discovery.mjs";
+import { checkModelOrder } from "./model-order.mjs";
 import { checkModelContext } from "./model-context.mjs";
 import { checkModelSelector } from "./model-selector.mjs";
 import { checkFilesPlacement, showSidebarSessions } from "./sidebar.mjs";
@@ -34,6 +37,8 @@ const sessionDir = join(agentDir, "sessions", "e2e");
 mkdirSync(project);
 const previewFile = join(project, "preview.html");
 writeFileSync(previewFile, filePanelFixture);
+const largeStorageFile = join(project, "large-storage.html");
+writeFileSync(largeStorageFile, largeStorageFixture);
 mkdirSync(sessionDir, { recursive: true });
 const timestamp = "2026-08-23T00:00:00.000Z";
 const LONG = "e2e-long-session";
@@ -83,6 +88,7 @@ try {
   mkdirSync(join(agentDir, "extensions"));
   writeFileSync(join(agentDir, "extensions", "e2e-dialog.js"), extensionSource);
   writeFileSync(join(agentDir, "extensions", "e2e-images.js"), imageExtensionSource);
+  writeFileSync(join(agentDir, "extensions", "e2e-files.js"), fileExtensionSource);
   const longEntries = Array.from({ length: 5000 }, (_, i) =>
     message(`e${i}`, i ? `e${i - 1}` : null, i % 2 ? "assistant" : "user", text(i)));
   longEntries.splice(1, 0, message("alternate", "e0", "user", "E2E alternate history branch"));
@@ -279,13 +285,19 @@ try {
     assert.equal(await page.getByText(text(4949), { exact: true }).count(), 0);
     // The minimap numbers turns from the session's first, not the loaded page's (#791):
     // e0..e4949 hold 2475 user messages, so the turn asking text(4998) is 2500.
-    const readMinimapTurn = async (screenshot) => {
+    const readMinimapTurn = async (screenshot, loadedTurns) => {
       const node = page.locator("[data-minimap-node-index='0']");
       await node.waitFor();
       const rect = await node.boundingBox();
       assert.ok(rect);
       await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
       const preview = page.locator("[data-minimap-preview-box]");
+      // Earlier-turn metadata updates immediately; minimap nodes are measured
+      // on a throttle. Wait for the new history's nodes before checking their
+      // absolute numbers, rather than mixing old indices with the new offset.
+      await page.waitForFunction((count) => (
+        document.querySelectorAll("[data-minimap-preview-index]").length === count
+      ), loadedTurns);
       const turn = preview.locator("[data-minimap-preview-index]").filter({ hasText: text(4998) });
       const result = {
         number: await turn.locator("span[aria-hidden='true']").first().textContent(),
@@ -297,7 +309,7 @@ try {
       return result;
     };
     if (viewport.width > 600) {
-      assert.deepEqual(await readMinimapTurn("minimap-turns-first-page.png"), { number: "2500", earlier: "Earlier turns not loaded: 2475. Click to load" });
+      assert.deepEqual(await readMinimapTurn("minimap-turns-first-page.png", 25), { number: "2500", earlier: "Earlier turns not loaded: 2475. Click to load" });
     }
 
     // Exercise the real IntersectionObserver and prepend path, twice.
@@ -335,7 +347,7 @@ try {
     assert.deepEqual(rendered.filter((value) => value !== text(0)),
       Array.from({ length: 5000 - oldest }, (_, i) => text(oldest + i)), "Missing, reordered, or duplicate chat messages");
     if (viewport.width > 600) {
-      assert.deepEqual(await readMinimapTurn("minimap-turns-paged.png"), {
+      assert.deepEqual(await readMinimapTurn("minimap-turns-paged.png", (5000 - oldest) / 2), {
         number: "2500",
         earlier: `Earlier turns not loaded: ${oldest / 2}. Click to load`,
       }, "Loading older pages must not renumber minimap turns");
@@ -495,8 +507,10 @@ try {
     await page.locator(".markdown-code-block pre").waitFor();
     await checkFilePanel(page, previewFile);
     await checkSidebarShortcut(page);
+    await checkLargeHtmlStorage(page, largeStorageFile);
     await checkExtensionDialogs(page, artifacts, viewport.width);
     await checkImageAttachments(page, project, artifacts, viewport.width);
+    await checkFileAttachments(page, project, artifacts, viewport.width);
     await checkExtensionDialogSizing(page, viewport.width);
     if (viewport.width > 600) {
       await page.goto(`${base}/?session=${RICH}`, { waitUntil: "domcontentloaded" });
@@ -523,9 +537,11 @@ try {
       await checkModelDiscovery(page);
     }
     await checkModelContext(page);
+    await checkModelOrder(page);
     await page.goto(`${base}/?session=${CODE_BACKGROUND}`, { waitUntil: "domcontentloaded" });
     await page.locator(".markdown-code-block pre").waitFor();
     await checkCodeBackground(page);
+    await checkStreamingMetrics(page);
     await checkModelSelector(page, { base, project, artifacts });
     assert.deepEqual(errors, [], `Browser errors at width ${viewport.width}`);
     console.log(`PASS: ${viewport.width}px browser pagination, branch, markdown, code, tool call, and compaction navigation`);
