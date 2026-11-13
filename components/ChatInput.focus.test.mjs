@@ -52,6 +52,7 @@ function composer({ focused = true } = {}) {
   const scope = {
     document,
     attachedImages: [], attachedImagesRef: { current: [] },
+    attachedFiles: [], attachedFilesRef: { current: [] },
     textareaRef: { current: textarea },
     builtinCommandPending: false,
     builtinCommandPendingRef: { current: false },
