@@ -15,6 +15,7 @@ import { checkChatAppearance } from "./chat-appearance.mjs";
 import { checkImageAttachments, imageExtensionSource } from "./image-attachments.mjs";
 import { checkFileAttachments, fileExtensionSource } from "./file-attachments.mjs";
 import { checkSidebarShortcut } from "./sidebar-shortcut.mjs";
+import { checkComposerFocus } from "./composer-focus.mjs";
 import { checkCodeBackground } from "./code-background.mjs";
 import { checkStreamingMetrics } from "./streaming-metrics.mjs";
 import { checkModelDiscovery } from "./model-discovery.mjs";
@@ -24,6 +25,7 @@ import { checkModelSelector } from "./model-selector.mjs";
 import { checkFilesPlacement, showSidebarSessions } from "./sidebar.mjs";
 import { checkSessionNavigation } from "./session-navigation.mjs";
 import { checkProjectNavigation, createProjectNavigationFixtures } from "./project-navigation.mjs";
+import { checkDirectoryPicker, createDirectoryPickerFixtures } from "./directory-picker.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const mode = process.env.E2E_SERVER_MODE || "dev";
@@ -166,6 +168,7 @@ try {
   ]);
 
   const projectNavigation = createProjectNavigationFixtures({ agentDir, sessionDir, timestamp });
+  const directoryPicker = createDirectoryPickerFixtures(agentDir);
 
   const probe = createServer();
   probe.listen(0, "127.0.0.1");
@@ -512,6 +515,7 @@ try {
     await checkImageAttachments(page, project, artifacts, viewport.width);
     await checkFileAttachments(page, project, artifacts, viewport.width);
     await checkExtensionDialogSizing(page, viewport.width);
+    await checkComposerFocus(page, { base, sessionId: RICH });
     if (viewport.width > 600) {
       await page.goto(`${base}/?session=${RICH}`, { waitUntil: "domcontentloaded" });
       await page.locator(".markdown-code-block pre").waitFor();
@@ -565,6 +569,7 @@ try {
     },
   });
   await checkProjectNavigation({ browser, base, artifacts, fixture: projectNavigation, otherSessionId: BRANCH, api, post });
+  await checkDirectoryPicker({ browser, base, fixture: directoryPicker });
 } catch (error) {
   console.error(error);
   process.exitCode = 1;
