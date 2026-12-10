@@ -18,6 +18,7 @@ import { createPiWebMcpTransportFactory } from "./mcp-transport";
 import { loadPiSdkInternals, type PiSdkInternals, type PiSdkInternalsResult } from "./pi-sdk-internals";
 import { mayReadProjectConfigNow } from "./project-trust";
 import { PROJECT_SETTINGS_MAX_BYTES, readRegularFileText } from "./regular-file";
+import { errorMessage } from "./errors";
 
 // The built-in extensions the pi CLI prepends from a module the SDK does not
 // export (ADR 0006, "Loading"). Normal sessions load them under the CLI's
@@ -41,10 +42,6 @@ export function isMcpDisabledByOperator(environment: NodeJS.ProcessEnv = process
   return value !== undefined && value !== "" && value !== "0" && value !== "false";
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 // ---------------------------------------------------------------------------
 // Code mode sandbox self-test
 // ---------------------------------------------------------------------------
@@ -65,8 +62,10 @@ export interface CodemodeSelfTestOptions {
 
 /**
  * The SDK's codemode tool definition, taken from its public extension factory.
- * Only `registerTool` is used while loading; the stubs cover what a script
- * without tool calls, store writes, or `models` reaches at run time.
+ * Loading registers the tool and a `before_agent_start` handler that writes
+ * the prompt's `codemode` section, which a self-test never needs; the stubs
+ * cover what a script without tool calls, store writes, or `models` reaches
+ * at run time.
  */
 async function sdkCodemodeDefinition(): Promise<ToolDefinition> {
   let definition: ToolDefinition | undefined;
@@ -74,8 +73,10 @@ async function sdkCodemodeDefinition(): Promise<ToolDefinition> {
     registerTool: (tool: ToolDefinition) => {
       definition = tool;
     },
+    on: () => {},
     getSettings: () => ({}),
     getAllTools: () => [],
+    getActiveTools: () => [],
     appendEntry: () => {},
   } as unknown as ExtensionAPI;
   await createCodemodeExtension({ models: false })(pi);
@@ -123,7 +124,7 @@ export async function runCodemodeSelfTest(options: CodemodeSelfTestOptions = {})
     const run = (async () => {
       const definition = await (options.createDefinition ?? sdkCodemodeDefinition)();
       // Without a session context the script reaches no tools, store, or models.
-      return await definition.execute("pi-web-self-test", { code: SELF_TEST_SCRIPT }, controller.signal, undefined, undefined as never);
+      return definition.execute("pi-web-self-test", { code: SELF_TEST_SCRIPT }, controller.signal, undefined, undefined as never);
     })();
     // A run that settles after the timeout must not surface as an unhandled rejection.
     run.catch(() => {});

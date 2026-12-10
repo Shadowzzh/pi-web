@@ -1,5 +1,6 @@
 "use client";
 
+import type { Translate } from "@/lib/i18n/types";
 import {
   memo,
   useCallback,
@@ -9,6 +10,7 @@ import {
   useRef,
   useState,
   type FocusEvent as ReactFocusEvent,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -23,6 +25,7 @@ import {
   getVisibleRowIndices,
   revealScrollTop,
   revealStep,
+  type RecentSection,
   type RevealMisses,
   type SidebarLayout,
   type SidebarProject,
@@ -30,6 +33,7 @@ import {
 } from "@/lib/session-tree";
 import type { SessionInfo } from "@/lib/types";
 import { isPlainActivation, sessionDeepLink } from "@/lib/session-links";
+import { SESSION_DRAG_MIME, sessionDragData } from "@/lib/session-drag";
 import { formatRelativeTime, formatShortRelativeTime } from "@/lib/i18n/format";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { useGroupDrag, type GroupDragHandlers } from "@/hooks/useGroupDrag";
@@ -51,7 +55,8 @@ import {
 
 /**
  * The sessions tab's tree: the pinned section, every project as a group of
- * session families, and the footer links, or the archive view's rows. It
+ * session families (or the recent list's date sections), and the footer
+ * links, or the archive view's rows. It
  * renders the flat rows of lib/session-tree.ts in one virtualized scroll and
  * owns nothing but scroll position, viewport size, which row has focus and a
  * group being dragged (hooks/useGroupDrag.ts); every decision (what is shown,
@@ -110,6 +115,9 @@ export interface SessionTreeProps {
   /** Row whose menu is open: kept mounted, its ⋯ shown pressed. A group row's key works too. */
   activeMenuRowKey: string | null;
   onSelectFamily(family: SessionFamily): void;
+  /** The pointer rests on (`immediate` false) or presses a row: read its session ahead. */
+  onPrefetchFamily(family: SessionFamily, immediate: boolean): void;
+  onPrefetchCancel(): void;
   /** `all` (Alt+click): every group follows this one. */
   onToggleGroup(projectKey: string, all: boolean): void;
   /** Reveal SHOW_MORE_STEP more families; key is a projectKey or PINNED_MORE_KEY. */
@@ -117,6 +125,8 @@ export interface SessionTreeProps {
   /** Back to the base limit; key is a projectKey or PINNED_MORE_KEY. */
   onShowLess(key: string): void;
   onTogglePinned(): void;
+  /** A recent list's date section header. */
+  onToggleRecentSection?(section: RecentSection): void;
   onArchiveFamily(family: SessionFamily): void;
   onRestoreFamily(family: SessionFamily): void;
   onOpenRowMenu(row: SessionRow, anchor: SidebarMenuAnchor, opener: HTMLElement | null): void;
@@ -130,8 +140,8 @@ export interface SessionTreeProps {
   onRenameProjectCancel(): void;
   onDeleteConfirm(family: SessionFamily, event: ReactMouseEvent): void;
   onDeleteCancel(): void;
-  /** A group's "+": a new session in that project at once. */
-  onGroupNew(project: SidebarProject): void;
+  /** A group's "+": a new session in that project at once, or the folder picker when its folder is gone (focus back to `opener` on Cancel). */
+  onGroupNew(project: SidebarProject, opener: HTMLElement): void;
   onGroupMenu(project: SidebarProject, opener: HTMLElement): void;
   /** An unpinned empty group's "Pin to keep": without sessions, only a pin keeps it listed. */
   onPinEmptyGroup(project: SidebarProject): void;
@@ -162,7 +172,8 @@ const DELETE_TITLE_MAX = 22;
  */
 export function sessionRowTitle(session: SessionInfo): string {
   const displayFirstMessage = skillExpansionToCommand(session.firstMessage) ?? session.firstMessage;
-  return session.name || displayFirstMessage.slice(0, 50) || session.id.slice(0, 12);
+  // 50 code points: a cut through an emoji would end the title with half of it.
+  return session.name || Array.from(displayFirstMessage).slice(0, 50).join("") || session.id.slice(0, 12);
 }
 
 function isImeKey(event: ReactKeyboardEvent): boolean {
@@ -401,15 +412,16 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
   const hasTreeRows = rows.some((row) => row.kind === "session" || row.kind === "group" || row.kind === "archive-group");
   const showEmpty = !loading && !error && emptyLabel !== null && !hasTreeRows;
   // While dragging: the group's block is dimmed in place (groups never fold
-  // up under the pointer), a line marks the drop, and a pill with the
-  // project's name follows the pointer, clear of it and of the line
-  // (useGroupDrag places it), outside the scroll box, where it cannot make
-  // room to scroll into.
+  // up under the pointer), a line marks the drop, and a faded copy of the
+  // header follows the pointer as a dragged file row's does (useGroupDrag
+  // places it), outside the scroll box, where it cannot make room to scroll
+  // into.
   const dragSource = dragView?.source ?? null;
   const dropLineY = dragView?.drop?.lineY ?? null;
-  const ghostProject = dragView?.phase === "dragging"
-    ? rows.find((row): row is Extract<SidebarRow, { kind: "group" }> => row.kind === "group" && row.project.key === dragView.projectKey)?.project ?? null
+  const ghostRow = dragView?.phase === "dragging"
+    ? rows.find((row): row is Extract<SidebarRow, { kind: "group" }> => row.kind === "group" && row.project.key === dragView.projectKey) ?? null
     : null;
+  const ghostProject = ghostRow?.project ?? null;
 
   return (
     <div ref={treeRef} className={`session-tree${layout === "mobile" ? " is-mobile" : ""}${ghostProject ? " is-group-dragging" : ""}`}>
@@ -483,9 +495,13 @@ export function SessionTree(props: SessionTreeProps): ReactNode {
           </div>
         )}
       </div>
-      {ghostProject && (
-        <div ref={ghostRef} className="session-tree-drag-ghost" aria-hidden="true">
-          <span className="session-tree-group-name">{ghostProject.name}</span>
+      {ghostRow && ghostProject && (
+        <div ref={ghostRef} className="session-tree-row session-tree-group session-tree-drag-ghost" aria-hidden="true">
+          <span className="session-tree-group-toggle">
+            <ChevronIcon size={12} strokeWidth={3} className={`session-tree-chevron${ghostRow.expanded ? " is-open" : ""}`} />
+            <span className="session-tree-group-name">{ghostProject.name}</span>
+            {ghostProject.pinned && <PinIcon size={10} className="session-tree-group-pin" />}
+          </span>
         </div>
       )}
     </div>
@@ -496,6 +512,24 @@ type Handlers = RefObject<SessionTreeProps>;
 
 function rowStyle(top: number, height: number) {
   return { top, height };
+}
+
+/** A session row dragged into the composer quotes that session (#1716). The row
+ *  writes it under our own type, so the drop tells it apart from a file, and a
+ *  link dragged in from another app never looks like one. */
+function startSessionDrag(event: ReactDragEvent<HTMLElement>, root: SessionInfo) {
+  const dataTransfer = event.dataTransfer;
+  if (!dataTransfer) return;
+  const title = root.name || root.firstMessage || root.id;
+  dataTransfer.effectAllowed = "copy";
+  dataTransfer.setData(SESSION_DRAG_MIME, sessionDragData({
+    id: root.id,
+    title,
+    cwd: root.cwd,
+    modified: root.modified,
+  }));
+  // A plain-text copy for any other drop target (an editor, a terminal).
+  dataTransfer.setData("text/plain", title);
 }
 
 const SessionRowView = memo(function SessionRowView({
@@ -535,7 +569,9 @@ const SessionRowView = memo(function SessionRowView({
   ].filter(Boolean).join(" ");
 
   if (confirming) {
-    const shortTitle = title.slice(0, DELETE_TITLE_MAX) + (title.length > DELETE_TITLE_MAX ? "…" : "");
+    // Cut by code points, so an emoji at the cut is never shown in half.
+    const titlePoints = Array.from(title);
+    const shortTitle = titlePoints.length > DELETE_TITLE_MAX ? `${titlePoints.slice(0, DELETE_TITLE_MAX).join("")}…` : title;
     return (
       <div
         className={className}
@@ -583,10 +619,14 @@ const SessionRowView = memo(function SessionRowView({
   // the suffix that tells it from its source, never the suffix.
   const forkTitle = root.name && root.relation?.kind === "fork" ? splitForkSuffix(root.name) : null;
   const details = root.detailsPending ? "…" : t("sidebar.messagesCount", { count: root.messageCount });
-  const tooltip = `${title}\n${details} · ${formatRelativeTime(root.modified, locale, nowDate)}${branch ? ` · ⑂ ${branch}` : ""}`;
+  // Rows outside their project's group name it: the status dots take the
+  // place of the name in the right column, so the tooltip says it too.
+  const projectPart = context === "pinned" || context === "recent" ? `${row.project.name} · ` : "";
+  const tooltip = `${title}\n${projectPart}${details} · ${formatRelativeTime(root.modified, locale, nowDate)}${branch ? ` · ⑂ ${branch}` : ""}`;
 
   // The right column says the one thing worth knowing: awaiting input, else
-  // running, else unread, else when (a pinned row names its project instead).
+  // running, else unread, else when (a pinned or recent row names its project
+  // instead).
   // An archived row shows its family's time like every row, never the archive
   // time: an old session archived today read as "just now" (#1351).
   // Nothing sits before the title, so it gets the room.
@@ -608,7 +648,7 @@ const SessionRowView = memo(function SessionRowView({
     meta = <span className="session-tree-unread" role="img" aria-label={t("sidebar.newSessionActivity")} />;
     metaState = " is-unread";
     metaTitle = t("sidebar.newActivity");
-  } else if (context === "pinned") {
+  } else if (context === "pinned" || context === "recent") {
     meta = <span className="session-tree-project">{row.project.name}</span>;
   } else {
     meta = formatShortRelativeTime(family.latestModified, locale, nowDate);
@@ -643,8 +683,15 @@ const SessionRowView = memo(function SessionRowView({
       className={className}
       style={rowStyle(top, height)}
       data-row-key={row.key}
+      draggable={!status.transient}
+      onDragStart={(event) => startSessionDrag(event, root)}
       onClick={() => handlers.current.onSelectFamily(family)}
       onContextMenu={(event) => handlers.current.onRowContextMenu(row, event)}
+      // Read ahead for a mouse or pen only: a finger lands on a row at the
+      // start of every scroll, and its tap still reads before switching.
+      onPointerEnter={status.transient ? undefined : (event) => { if (event.pointerType !== "touch") handlers.current.onPrefetchFamily(family, false); }}
+      onPointerLeave={status.transient ? undefined : () => handlers.current.onPrefetchCancel()}
+      onPointerDown={status.transient ? undefined : (event) => { if (event.pointerType !== "touch") handlers.current.onPrefetchFamily(family, true); }}
     >
       {status.transient ? (
         // No file yet: a link would open a session no other tab can load.
@@ -822,7 +869,7 @@ export function DeleteConfirm({
  * label carries the count for screen readers. Also a project's badge in the
  * project menus (ProjectWorktreePicker), which counts no awaiting.
  */
-export function ActivitySummary({ running, awaiting = 0, unread, t }: { running: number; awaiting?: number; unread: number; t: (key: string) => string }) {
+export function ActivitySummary({ running, awaiting = 0, unread, t }: { running: number; awaiting?: number; unread: number; t: Translate }) {
   if (running === 0 && awaiting === 0 && unread === 0) return null;
   return (
     <span className="session-tree-summary">
@@ -958,7 +1005,7 @@ const GroupRowView = memo(function GroupRowView({
           title={t("sidebar.newSessionInProject", { name: project.name })}
           onClick={(event) => {
             event.stopPropagation();
-            handlers.current.onGroupNew(project);
+            handlers.current.onGroupNew(project, event.currentTarget);
           }}
         >
           <PlusIcon size={13} />
@@ -982,6 +1029,13 @@ const GroupRowView = memo(function GroupRowView({
   );
 });
 
+const RECENT_SECTION_LABELS = {
+  today: "sidebar.recentToday",
+  yesterday: "sidebar.recentYesterday",
+  week: "sidebar.recentWeek",
+  earlier: "sidebar.recentEarlier",
+} as const satisfies Record<RecentSection, string>;
+
 /** The rows with at most one control: section headers, "show more", footer links. */
 const PlainRowView = memo(function PlainRowView({
   row,
@@ -1001,16 +1055,22 @@ const PlainRowView = memo(function PlainRowView({
 
   switch (row.kind) {
     case "pinned-header":
+    case "recent-header": {
+      // A date section is a section label like the pinned one, in its look.
+      const label = row.kind === "pinned-header" ? t("sidebar.pinned") : t(RECENT_SECTION_LABELS[row.section]);
       return (
         <div className="session-tree-row session-tree-pinned-header" style={style} data-row-key={row.key}>
           <button
             type="button"
             className="session-tree-pinned-toggle"
             aria-expanded={!row.collapsed}
-            onClick={() => handlers.current.onTogglePinned()}
+            onClick={() => {
+              if (row.kind === "pinned-header") handlers.current.onTogglePinned();
+              else handlers.current.onToggleRecentSection?.(row.section);
+            }}
           >
             <ChevronIcon size={12} strokeWidth={3} className={`session-tree-chevron${row.collapsed ? "" : " is-open"}`} />
-            <span className="session-tree-pinned-label">{t("sidebar.pinned")}</span>
+            <span className="session-tree-pinned-label">{label}</span>
             <span className="session-tree-pinned-count">· {row.count}</span>
             {row.collapsed && row.running > 0 && (
               <span
@@ -1039,6 +1099,7 @@ const PlainRowView = memo(function PlainRowView({
           </button>
         </div>
       );
+    }
     case "pinned-more":
     case "group-more": {
       const moreKey = row.kind === "pinned-more" ? PINNED_MORE_KEY : row.projectKey;

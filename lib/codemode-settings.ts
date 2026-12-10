@@ -7,7 +7,7 @@ import {
   readGlobalSettings,
   updateGlobalSettings,
 } from "./global-settings-file";
-import { resolveDefaultToolEntries } from "./powershell-settings";
+import { isToolModifier, resolveDefaultToolEntries } from "./powershell-settings";
 import { PROJECT_SETTINGS_MAX_BYTES, readRegularFileText } from "./regular-file";
 
 // Code mode offers one choice (ADR 0006, "Code mode"):
@@ -27,10 +27,6 @@ const CODEMODE = "codemode";
 
 export function isCodemodePreference(value: unknown): value is CodemodePreference {
   return typeof value === "string" && (CODEMODE_PREFERENCES as readonly string[]).includes(value);
-}
-
-function isToolModifier(entry: string): boolean {
-  return entry.startsWith("+") || entry.startsWith("-");
 }
 
 function namesCodemode(entry: string): boolean {
@@ -324,12 +320,13 @@ export function readProjectCodemodeMode(cwd: string): ProjectCodemodeMode | unde
 // ---------------------------------------------------------------------------
 
 /**
- * pi's `DEFAULT_CODEMODE_INLINE_BUDGET`: the estimated tokens (characters / 4)
- * the codemode tool's description spends on tool declarations when the
- * setting is unset or ignored. The SDK root does not export it;
+ * pi's `SETTINGS_DEFAULTS.codemode.inlineBudget`: the estimated tokens
+ * (characters / 4) the prompt's `codemode` section spends on tool
+ * declarations when the setting is unset or ignored. The SDK root does not
+ * export it;
  * `lib/codemode-settings.test.mjs` pins it to the SDK's value.
  */
-export const CODEMODE_INLINE_BUDGET_DEFAULT = 3000;
+export const CODEMODE_INLINE_BUDGET_DEFAULT = 0;
 /** The largest budget Settings saves. pi itself takes any finite number of 0 or more. */
 export const CODEMODE_INLINE_BUDGET_MAX = 1_000_000;
 
