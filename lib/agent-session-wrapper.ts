@@ -76,6 +76,8 @@ type SdkEvent<T extends AgentSessionEvent["type"]> = Extract<AgentSessionEvent, 
  */
 type ParkedPrompt = {
   message: string;
+  /** Downstream fork: the text Recall and the queue show, without the appended attachment paths. */
+  recallMessage?: string;
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
   /** The composer's steer / followUp; undefined: sent as a fresh prompt, parked as steer (the TUI's Enter). */
   streamingBehavior?: "steer" | "followUp";
@@ -403,7 +405,7 @@ async function materializeComposerAttachments(
 /** Whether any live session is running: attachments of a busy session are not collected. */
 function anyLiveSessionBusy(): boolean {
   return [...(globalThis.__piSessions?.values() ?? [])].some((session) =>
-    session.isRunning() || session.activeMutatingCommands > 0
+    session.isRunning() || session.hasActiveMutatingCommands
     || Boolean(session.inner.getSteeringMessages?.().length || session.inner.getFollowUpMessages?.().length),
   );
 }
@@ -654,6 +656,11 @@ export class AgentSessionWrapper {
   /** A `!` command is under way: its `user_bash` handlers, or pi running it. */
   private get shellRunning(): boolean {
     return this.inner.isBashRunning || this.userBashPending;
+  }
+
+  /** Downstream fork: whether an extension command that mutates the session is under way. */
+  get hasActiveMutatingCommands(): boolean {
+    return this.activeMutatingCommands > 0;
   }
 
   isRunning(): boolean {
@@ -943,7 +950,7 @@ export class AgentSessionWrapper {
     const steering: string[] = [];
     const followUp: string[] = [];
     for (const entry of entries) {
-      (entry.streamingBehavior === "followUp" ? followUp : steering).push(entry.message);
+      (entry.streamingBehavior === "followUp" ? followUp : steering).push(entry.recallMessage ?? entry.message);
     }
     return { steering, followUp };
   }
@@ -2094,7 +2101,7 @@ export class AgentSessionWrapper {
         if (continuation) await continuation;
         finishPrompt();
         if (!streamingBehavior && !released) this.emit(this.promptDoneEvent());
-      }, (error) => {
+      }, async (error) => {
         // pi's SDK refuses prompts while a manual compaction runs. Park the
         // submission and flush it at compaction end (the TUI's
         // compactionQueuedMessages). An extension command typed meanwhile
@@ -2104,6 +2111,7 @@ export class AgentSessionWrapper {
         if (!preflightAccepted && isCompactionInProgressError(error)) {
           this.parkDuringCompaction({
             message: promptMessage,
+            recallMessage: expandedMessage,
             images: promptImages,
             streamingBehavior,
             settle: finishPrompt,
